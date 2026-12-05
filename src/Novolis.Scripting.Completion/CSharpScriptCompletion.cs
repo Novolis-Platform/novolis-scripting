@@ -22,34 +22,10 @@ public sealed class CSharpScriptCompletion
         ArgumentOutOfRangeException.ThrowIfNegative(position);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(position, source.Length);
 
-        var projectId = ProjectId.CreateNewId();
-        var documentId = DocumentId.CreateNewId(projectId);
-        var metadataReferences = (references ?? [])
-            .Where(assembly => !string.IsNullOrWhiteSpace(assembly.Location))
-            .Select(assembly => MetadataReference.CreateFromFile(assembly.Location))
-            .ToArray();
-        var parseOptions = new CSharpParseOptions(kind: SourceCodeKind.Script);
-        var compilationOptions = new CSharpCompilationOptions(
-            OutputKind.DynamicallyLinkedLibrary,
-            usings: imports ?? []);
-        var projectInfo = ProjectInfo.Create(
-            projectId,
-            VersionStamp.Create(),
-            "C# Script",
-            "CSharpScript",
-            LanguageNames.CSharp,
-            parseOptions: parseOptions,
-            compilationOptions: compilationOptions,
-            metadataReferences: metadataReferences);
-        var assemblies = MefHostServices.DefaultAssemblies
-            .Add(typeof(CompletionService).Assembly)
-            .Add(Assembly.Load("Microsoft.CodeAnalysis.CSharp.Features"));
-        var host = MefHostServices.Create(assemblies);
-        using var workspace = new AdhocWorkspace(host);
-        var solution = workspace.CurrentSolution
-            .AddProject(projectInfo)
-            .AddDocument(documentId, "Script.csx", SourceText.From(source));
-        var document = solution.GetDocument(documentId)
+        using var workspace = CreateWorkspace(references, imports, out var documentId);
+        var document = workspace.CurrentSolution
+            .AddDocument(documentId, "Script.csx", SourceText.From(source))
+            .GetDocument(documentId)
             ?? throw new InvalidOperationException("The script document could not be created.");
         var service = CompletionService.GetService(document);
         if (service is null)
@@ -69,6 +45,34 @@ public sealed class CSharpScriptCompletion
                 item.Tags))
             .ToArray() ?? [];
         return items.Length == 0 ? KeywordCompletions(source, position) : items;
+    }
+
+    private static AdhocWorkspace CreateWorkspace(
+        IEnumerable<Assembly>? references,
+        IEnumerable<string>? imports,
+        out DocumentId documentId)
+    {
+        var projectId = ProjectId.CreateNewId();
+        documentId = DocumentId.CreateNewId(projectId);
+        var metadataReferences = (references ?? [])
+            .Where(assembly => !string.IsNullOrWhiteSpace(assembly.Location))
+            .Select(assembly => MetadataReference.CreateFromFile(assembly.Location))
+            .ToArray();
+        var projectInfo = ProjectInfo.Create(
+            projectId,
+            VersionStamp.Create(),
+            "C# Script",
+            "CSharpScript",
+            LanguageNames.CSharp,
+            parseOptions: new CSharpParseOptions(kind: SourceCodeKind.Script),
+            compilationOptions: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, usings: imports ?? []),
+            metadataReferences: metadataReferences);
+        var assemblies = MefHostServices.DefaultAssemblies
+            .Add(typeof(CompletionService).Assembly)
+            .Add(Assembly.Load("Microsoft.CodeAnalysis.CSharp.Features"));
+        var workspace = new AdhocWorkspace(MefHostServices.Create(assemblies));
+        workspace.TryApplyChanges(workspace.CurrentSolution.AddProject(projectInfo));
+        return workspace;
     }
 
     private static IReadOnlyList<ScriptCompletionItem> KeywordCompletions(string source, int position)
